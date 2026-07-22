@@ -369,6 +369,23 @@ pub struct SandboxOpts {
     #[cfg(feature = "net")]
     #[arg(long)]
     pub on_secret_violation: Option<String>,
+
+    // --- Egress handle ---
+    /// Force ALL guest TCP egress through one external HTTP CONNECT proxy
+    /// endpoint (e.g. `http://10.0.0.1:8080`). Overrides ambient
+    /// HTTPS_PROXY/ALL_PROXY env. Leave `--tls-intercept` off so the proxy
+    /// (a wallet/credential MITM) owns TLS termination + token injection;
+    /// pair with `--egress-ca` so the guest trusts its CA.
+    #[cfg(feature = "net")]
+    #[arg(long = "egress-proxy", value_name = "URL")]
+    pub egress_proxy: Option<String>,
+
+    /// Install an extra CA certificate (PEM file) into the guest trust
+    /// store, independent of TLS interception — used to trust the
+    /// `--egress-proxy`'s MITM CA.
+    #[cfg(feature = "net")]
+    #[arg(long = "egress-ca", value_name = "PEM")]
+    pub egress_ca: Option<PathBuf>,
 }
 
 /// Parsed public CLI mount options.
@@ -478,7 +495,9 @@ impl SandboxOpts {
             || self.tls_intercept_ca_key.is_some()
             || !self.tls_upstream_ca_cert.is_empty()
             || !self.secret.is_empty()
-            || self.on_secret_violation.is_some();
+            || self.on_secret_violation.is_some()
+            || self.egress_proxy.is_some()
+            || self.egress_ca.is_some();
 
         #[cfg(not(feature = "net"))]
         let net = false;
@@ -1284,6 +1303,8 @@ fn apply_network_opts(
         let intercept_ca_cert = opts.tls_intercept_ca_cert.clone();
         let intercept_ca_key = opts.tls_intercept_ca_key.clone();
         let upstream_ca_cert = opts.tls_upstream_ca_cert.clone();
+        let egress_proxy = opts.egress_proxy.clone();
+        let egress_ca = opts.egress_ca.clone();
         let violation_action = parse_violation_action(&opts.on_secret_violation)?;
 
         builder = builder.network(move |mut n| {
@@ -1313,6 +1334,12 @@ fn apply_network_opts(
             }
             if trust_host_cas {
                 n = n.trust_host_cas(true);
+            }
+            if let Some(ref url) = egress_proxy {
+                n = n.egress_proxy(url.clone());
+            }
+            if let Some(ref pem) = egress_ca {
+                n = n.egress_ca(pem.clone());
             }
             if let Some(action) = violation_action {
                 n = n.on_secret_violation(|_| {

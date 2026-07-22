@@ -63,6 +63,29 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub intercept: InterceptConfig,
 
+    /// Force **all** guest TCP egress through a single external HTTP
+    /// `CONNECT` proxy endpoint (e.g. `http://10.0.0.1:8080`), taking
+    /// precedence over the ambient `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`
+    /// env the engine otherwise auto-detects at boot.
+    ///
+    /// This is the single "egress handle": every outbound guest connection
+    /// (any TCP, not just HTTP) is tunneled to this endpoint via `CONNECT`.
+    /// Combined with leaving `tls.enabled` off, microsandbox does **not**
+    /// terminate TLS itself — it opens a raw byte tunnel per connection so
+    /// the endpoint (a wallet/credential proxy) owns TLS MITM and token
+    /// injection. Pair with [`egress_ca`](Self::egress_ca) so the guest
+    /// trusts that endpoint's MITM CA. Default: `None`.
+    #[serde(default)]
+    pub egress_proxy: Option<String>,
+
+    /// Extra CA certificate (PEM file path) to install into the guest
+    /// trust store, independent of TLS interception. Use this to make the
+    /// guest trust the [`egress_proxy`](Self::egress_proxy)'s MITM CA.
+    /// Shipped into the guest via the same path as `trust_host_cas`, so it
+    /// works even when `tls.enabled` is false. Default: `None`.
+    #[serde(default)]
+    pub egress_ca: Option<std::path::PathBuf>,
+
     /// Max concurrent guest connections. Default: 256.
     #[serde(default)]
     pub max_connections: Option<usize>,
@@ -214,6 +237,8 @@ impl Default for NetworkConfig {
             tls: TlsConfig::default(),
             secrets: SecretsConfig::default(),
             intercept: InterceptConfig::default(),
+            egress_proxy: None,
+            egress_ca: None,
             max_connections: None,
             trust_host_cas: false,
             auto_publish: None,
@@ -249,7 +274,35 @@ fn default_query_timeout_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::PortProtocol;
+    use super::{NetworkConfig, PortProtocol};
+
+    #[test]
+    fn egress_handle_defaults_off_and_round_trips() {
+        // The handle is opt-in: a default config carries neither an egress
+        // proxy nor an egress CA, so existing behavior (ambient env / no
+        // extra trust) is unchanged.
+        let cfg = NetworkConfig::default();
+        assert!(cfg.egress_proxy.is_none());
+        assert!(cfg.egress_ca.is_none());
+
+        // When set, both fields survive a JSON round-trip (the CLI hands
+        // NetworkConfig to the runtime as JSON).
+        let json = r#"{"egress_proxy":"http://10.0.0.1:8080","egress_ca":"/etc/vault/ca.pem"}"#;
+        let cfg: NetworkConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.egress_proxy.as_deref(), Some("http://10.0.0.1:8080"));
+        assert_eq!(
+            cfg.egress_ca.as_deref(),
+            Some(std::path::Path::new("/etc/vault/ca.pem"))
+        );
+
+        // An explicit egress-proxy URL parses into a usable ProxyConfig that
+        // routes every destination (the "all TCP → our endpoint" contract).
+        let proxy =
+            crate::http_proxy::ProxyConfig::from_url(cfg.egress_proxy.as_deref().unwrap()).unwrap();
+        let dst = "93.184.216.34:443".parse().unwrap();
+        assert!(proxy.endpoint_for(dst, Some("example.com"), true).is_some());
+        assert!(proxy.endpoint_for(dst, None, false).is_some());
+    }
 
     #[test]
     fn port_protocol_serializes_lowercase_and_accepts_legacy_case() {

@@ -1129,6 +1129,28 @@ fn build_vm(
             if let Some(host_cas_pem) = network.host_cas_cert_pem() {
                 let _ = std::fs::write(tls_dir.join("host-cas.pem"), &host_cas_pem);
             }
+            // Ship the egress-proxy CA into the guest via the same host-CAs
+            // path agentd installs from, so the guest trusts the external
+            // proxy's MITM CA even when TLS interception is disabled. Append
+            // when a host-CAs bundle is already present so neither clobbers
+            // the other.
+            if let Some(egress_ca_pem) = network.egress_ca_cert_pem() {
+                use std::io::Write;
+                let path = tls_dir.join("host-cas.pem");
+                match std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                {
+                    Ok(mut f) => {
+                        let _ = f.write_all(b"\n");
+                        let _ = f.write_all(&egress_ca_pem);
+                    }
+                    Err(_) => {
+                        let _ = std::fs::write(&path, &egress_ca_pem);
+                    }
+                }
+            }
         }
 
         for (key, value) in network.guest_env_vars() {

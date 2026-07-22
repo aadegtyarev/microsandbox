@@ -195,11 +195,19 @@ impl SmoltcpNetwork {
     /// spawning proxy tasks, DNS resolution, and published port listeners.
     pub fn start(&mut self, tokio_handle: tokio::runtime::Handle) {
         let shared = self.shared.clone();
-        // Pick up the host's HTTP proxy environment once at boot, mirroring how
-        // reqwest auto-detects it for host-side pulls. With it set, the smoltcp
-        // proxy tasks tunnel guest egress through it via HTTP CONNECT (see
-        // `crate::http_proxy`); without it they connect directly, as before.
-        if let Some(proxy) = crate::http_proxy::ProxyConfig::from_env() {
+        // Resolve the guest-egress proxy. An explicit `egress_proxy` handle
+        // wins over the ambient `HTTPS_PROXY`/`ALL_PROXY` env: it forces every
+        // guest TCP connection through one external `CONNECT` endpoint (e.g. a
+        // wallet/credential proxy that owns TLS MITM + token injection),
+        // regardless of what env the engine was launched with. Falling back to
+        // `from_env` preserves the prior ambient-proxy behavior.
+        let egress_proxy = self
+            .config
+            .egress_proxy
+            .as_deref()
+            .and_then(crate::http_proxy::ProxyConfig::from_url)
+            .or_else(crate::http_proxy::ProxyConfig::from_env);
+        if let Some(proxy) = egress_proxy {
             tracing::info!(
                 https = ?proxy.https_display(),
                 http = ?proxy.http_display(),
@@ -335,6 +343,25 @@ impl SmoltcpNetwork {
             return None;
         }
         crate::tls::host_cas::collect_host_cas()
+    }
+
+    /// Extra egress-proxy CA PEM to ship into the guest, read from
+    /// [`NetworkConfig::egress_ca`], if set.
+    ///
+    /// This installs the [`NetworkConfig::egress_proxy`]'s MITM CA into the
+    /// guest trust store independent of TLS interception, so the guest trusts
+    /// the certs that external proxy presents. Write the bytes to the runtime
+    /// mount before VM boot alongside the host-CAs bundle. Returns `None` when
+    /// unset or the file cannot be read.
+    pub fn egress_ca_cert_pem(&self) -> Option<Vec<u8>> {
+        let path = self.config.egress_ca.as_ref()?;
+        match std::fs::read(path) {
+            Ok(pem) => Some(pem),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "failed to read egress_ca PEM");
+                None
+            }
+        }
     }
 
     /// Create a handle for wiring runtime termination into the network stack.

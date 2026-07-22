@@ -163,9 +163,10 @@ impl ProxyConfig {
 
     /// Build a config that routes every destination through a single proxy
     /// URL with no exclusions. Convenience for callers that already hold a
-    /// concrete URL (and for tests); [`from_env`](Self::from_env) is the
-    /// normal entry point.
-    pub(crate) fn from_url(url: &str) -> Option<ProxyConfig> {
+    /// concrete URL (e.g. the `egress_proxy` handle that forces all guest
+    /// TCP egress through an external credential/MITM proxy) and for tests;
+    /// [`from_env`](Self::from_env) is the normal ambient-env entry point.
+    pub fn from_url(url: &str) -> Option<ProxyConfig> {
         let ep = parse_endpoint(url)?;
         Some(ProxyConfig {
             https: Some(ep.clone()),

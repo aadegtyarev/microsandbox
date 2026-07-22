@@ -313,6 +313,22 @@ impl NetworkBuilder {
         self
     }
 
+    /// Force all guest TCP egress through a single external HTTP `CONNECT`
+    /// proxy endpoint (the "egress handle"), overriding ambient proxy env.
+    /// See [`NetworkConfig::egress_proxy`].
+    pub fn egress_proxy(mut self, url: impl Into<String>) -> Self {
+        self.config.egress_proxy = Some(url.into());
+        self
+    }
+
+    /// Install an extra CA (PEM file) into the guest trust store so it
+    /// trusts the [`Self::egress_proxy`]'s MITM CA, independent of TLS
+    /// interception. See [`NetworkConfig::egress_ca`].
+    pub fn egress_ca(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config.egress_ca = Some(path.into());
+        self
+    }
+
     /// Enable auto-publish: the runtime polls the guest's
     /// `/proc/net/tcp{,6}` and mirrors each new LISTEN socket onto a host
     /// listener (Lima-style). Uses the default poll interval (2s) and host
